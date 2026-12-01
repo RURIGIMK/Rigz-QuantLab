@@ -153,3 +153,19 @@ def test_watchdog_flags_stale_heartbeat_halt_and_errors(tmp_path, monkeypatch):
     assert "no strategy check for 40h" in got and "HALTED" in got and "MARKET_CLOSED" in got
     (led.dir / "trade_heartbeat.json").write_text(json.dumps({"last_check_utc": now.isoformat()}))
     assert not any("strategy check" in p for p in watchdog.check(now))
+
+
+def test_report_due_catches_up_missed_days(tmp_path):
+    import datetime as dt
+    from quantlab.autotrade import report_due, mark_reported, NAIROBI
+    st = tmp_path / "r.json"
+    mon_2100 = dt.datetime(2026, 11, 30, 21, 0, tzinfo=NAIROBI)
+    mon_1000 = dt.datetime(2026, 11, 30, 10, 0, tzinfo=NAIROBI)
+    assert report_due(mon_2100, st)                       # never sent
+    mark_reported(mon_2100, st)
+    assert not report_due(mon_2100, st)                   # sent today
+    assert not report_due(dt.datetime(2026, 12, 1, 9, 0, tzinfo=NAIROBI), st)   # Tue morning: Mon done
+    assert report_due(dt.datetime(2026, 12, 2, 9, 0, tzinfo=NAIROBI), st)       # Wed morning: Tue missed
+    mark_reported(dt.datetime(2026, 11, 27, 22, 0, tzinfo=NAIROBI), st)         # last sent Friday
+    assert not report_due(dt.datetime(2026, 11, 29, 15, 0, tzinfo=NAIROBI), st) # Sunday: nothing due
+    assert report_due(mon_2100, st) and not report_due(mon_1000, st)

@@ -18,6 +18,7 @@ import datetime as dt
 import html
 import os
 import sys
+from pathlib import Path
 
 import pandas as pd
 
@@ -255,8 +256,36 @@ def health_line(led: Ledger, secret: str) -> str:
     return ("🚨 <b>System health: ATTENTION</b> · " if alarm else "🩺 System health: OK · ") + "; ".join(parts)
 
 
+NAIROBI = dt.timezone(dt.timedelta(hours=3))
+REPORT_STATE = Path(__file__).resolve().parent.parent / "ledger" / "report_state.json"
+
+
+def report_due(now: dt.datetime | None = None, state_path: Path = REPORT_STATE) -> bool:
+    """True if today's end-of-day report hasn't been sent and it's past 20:45 Nairobi on a weekday,
+    or if a previous weekday's report was missed. Lets ANY run send it, so a dropped GitHub
+    schedule can't cost the report."""
+    import json as _json
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(NAIROBI)
+    last = _json.loads(state_path.read_text())["last_report_date"] if state_path.exists() else ""
+    # most recent weekday whose 20:45 has passed
+    day = now.date() if now.time() >= dt.time(20, 45) else now.date() - dt.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return last < day.isoformat()
+
+
+def mark_reported(now: dt.datetime | None = None, state_path: Path = REPORT_STATE) -> None:
+    import json as _json
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(NAIROBI)
+    state_path.write_text(_json.dumps({"last_report_date": now.date().isoformat(),
+                                       "sent_at": now.isoformat(timespec="seconds")}) + "\n")
+
+
 def main(dry_run: bool = False, monitor: bool = False, summary: bool = False) -> int:
     cfg = load_config()
+    if not dry_run and not summary and report_due():
+        summary = True
+        print("[autotrade] end-of-day report is due: sending it from this run")
     api_accounts = {n: a for n, a in cfg["accounts"].items() if a.get("enabled") and a.get("mode") == "api"}
     if not api_accounts:
         print("[autotrade] no enabled API accounts")
@@ -282,6 +311,8 @@ def main(dry_run: bool = False, monitor: bool = False, summary: bool = False) ->
             print(f"[autotrade] {name}: {e}", file=sys.stderr)
     if messages and not dry_run:
         notify.send("\n\n".join(messages))
+    if summary and not dry_run and status == 0:
+        mark_reported()
     for m in messages:
         print(m)
     return status
