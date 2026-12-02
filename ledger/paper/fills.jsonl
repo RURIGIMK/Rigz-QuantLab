@@ -1,2 +1,4 @@
 {"entered_by": "paper", "fees": 0.00267, "filled_at": "2026-11-20", "order_id": 1, "price": 60.509998, "quantity": 0.04412494, "side": "BUY", "symbol": "XLE"}
 {"entered_by": "paper", "fees": 0.00267, "filled_at": "2026-11-20", "order_id": 2, "price": 177.240005, "quantity": 0.01506432, "side": "BUY", "symbol": "XLV"}
+{"entered_by": "paper", "fees": 0.002766, "filled_at": "2026-12-02", "order_id": 3, "price": 183.580002, "quantity": 0.01506432, "side": "SELL", "symbol": "XLV"}
+{"entered_by": "paper", "fees": 0.00279, "filled_at": "2026-12-02", "order_id": 4, "price": 91.665001, "quantity": 0.03043692, "side": "BUY", "symbol": "XLP"}

@@ -1,2 +1,4 @@
 {"created_at": "2026-11-21T13:50:35+00:00", "decision_date": "2026-10-30", "exec_date": "2026-11-20", "id": 1, "notional": 2.67, "reason": "initial", "side": "BUY", "signal_price": 60.509998, "strategy": "dual_momentum", "symbol": "XLE"}
 {"created_at": "2026-11-21T13:50:35+00:00", "decision_date": "2026-10-30", "exec_date": "2026-11-20", "id": 2, "notional": 2.67, "reason": "initial", "side": "BUY", "signal_price": 177.240005, "strategy": "dual_momentum", "symbol": "XLV"}
+{"created_at": "2026-12-02T17:34:31+00:00", "decision_date": "2026-11-30", "exec_date": "2026-12-02", "id": 3, "notional": 2.77, "reason": "monthly", "side": "SELL", "signal_price": 183.580002, "strategy": "dual_momentum", "symbol": "XLV"}
+{"created_at": "2026-12-02T17:34:31+00:00", "decision_date": "2026-11-30", "exec_date": "2026-12-02", "id": 4, "notional": 2.79, "reason": "monthly", "side": "BUY", "signal_price": 91.665001, "strategy": "dual_momentum", "symbol": "XLP"}
