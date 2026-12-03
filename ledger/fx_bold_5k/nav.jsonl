@@ -5,3 +5,4 @@
 {"cash": 38.76, "correction": "EUR/USD translation bug fixed", "date": "2026-11-27", "holdings": {"EURUSD": -1000.0}, "nav": 35.515}
 {"cash": 42.341, "date": "2026-12-01", "holdings": {"EURUSD": -1000.0}, "nav": 42.341}
 {"cash": 47.08, "date": "2026-12-02", "holdings": {"EURUSD": -1000.0}, "nav": 47.08}
+{"cash": 50.49, "date": "2026-12-03", "holdings": {"EURUSD": -1000.0}, "nav": 50.49}
