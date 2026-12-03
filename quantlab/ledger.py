@@ -124,6 +124,10 @@ class Ledger:
         cancelled = {e["detail"] for e in self.events() if e["kind"] == "cancel"}
         return [o for o in self.orders() if o["id"] not in filled and str(o["id"]) not in cancelled]
 
+    def vault_total(self) -> float:
+        """Profit banked out of the trading account (USD), never used for trading."""
+        return sum(float(e["detail"]) for e in self.events() if e["kind"] == "vault_sweep")
+
     def halted(self) -> bool:
         state = [e["kind"] for e in self.events() if e["kind"] in ("halt", "resume")]
         return bool(state) and state[-1] == "halt"

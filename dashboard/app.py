@@ -92,6 +92,12 @@ with tab_acct:
                     help=f"Kill switch at -{CFG['risk']['kill_drawdown']:.0%}")
         m[3].metric("Orders", len(led.orders()))
         m[4].metric("Open orders", len(led.open_orders()))
+        if acct.get("profit_vault"):
+            r = acct.get("ksh_per_usd", 129.0)
+            v = st.columns(3)
+            v[0].metric("Trading capital (KSh)", f"{acct['virtual_capital_usd'] * r:,.0f}")
+            v[1].metric("Trading balance (KSh)", f"{nav * r:,.0f}", f"{(nav / acct['virtual_capital_usd'] - 1):+.1%}")
+            v[2].metric("🏦 Vault, banked profit (KSh)", f"{led.vault_total() * r:,.0f}")
 
         left, right = st.columns([3, 2])
         with left:

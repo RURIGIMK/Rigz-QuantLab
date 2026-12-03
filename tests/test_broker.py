@@ -169,3 +169,15 @@ def test_report_due_catches_up_missed_days(tmp_path):
     mark_reported(dt.datetime(2026, 11, 27, 22, 0, tzinfo=NAIROBI), st)         # last sent Friday
     assert not report_due(dt.datetime(2026, 11, 29, 15, 0, tzinfo=NAIROBI), st) # Sunday: nothing due
     assert report_due(mon_2100, st) and not report_due(mon_1000, st)
+
+
+def test_vault_sweeps_only_realised_profit_above_capital(tmp_path):
+    from quantlab.autotrade import sweep_to_vault
+    from quantlab.ledger import Ledger
+    led = Ledger("v", 0, tmp_path)
+    assert sweep_to_vault(led, "2026-12-03", 36.0, 38.76) == 0          # below capital: nothing, no top-up
+    assert sweep_to_vault(led, "2026-12-03", 45.0, 38.76) == pytest.approx(6.24)
+    assert led.vault_total() == pytest.approx(6.24)
+    assert sweep_to_vault(led, "2026-12-04", 45.0 - 6.24, 38.76) == 0   # already swept
+    sweep_to_vault(led, "2026-12-05", 77.52, 38.76)                       # a target round
+    assert led.vault_total() == pytest.approx(6.24 + 38.76)

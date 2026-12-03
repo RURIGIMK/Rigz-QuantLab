@@ -85,7 +85,17 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
             if base is None and not dry_run:
                 led.add_event(today, "virtual_baseline_ccy", f"{balance:.2f}")
             baseline = float(base["detail"]) if base else balance
-            nav_usd = acct["virtual_capital_usd"] + (balance - baseline) * fx_rate + unrealized
+            nav_usd = (acct["virtual_capital_usd"] + (balance - baseline) * fx_rate + unrealized
+                       - led.vault_total())
+        rate = acct.get("ksh_per_usd", 129.0)
+        capital = acct.get("virtual_capital_usd") or nav_usd
+        if acct.get("profit_vault") and not dry_run:
+            banked = sweep_to_vault(led, today, nav_usd - unrealized, capital)
+            if banked:
+                nav_usd -= banked
+                messages.append(f"🏦 <b>{name}</b>: banked {reports.ksh(banked, rate)} of realised profit. "
+                                f"Vault now {reports.ksh(led.vault_total(), rate)}; trading capital back to "
+                                f"{reports.ksh(capital, rate)}.")
         holdings = {}
         for p in positions:
             n = id_to_sym.get(p.symbol_id, str(p.symbol_id))
@@ -93,7 +103,6 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         print(f"[autotrade] {name}: broker balance {balance:.2f} {acct.get('currency', 'USD')}; "
               f"strategy NAV ${nav_usd:,.2f} (unrealized ${unrealized:,.2f}); "
               f"resolved {sorted(specs)}; positions {holdings}")
-        rate = acct.get("ksh_per_usd", 129.0)
         if not dry_run:
             import json as _json
             (led.dir / "heartbeat.json").write_text(_json.dumps({
@@ -113,23 +122,51 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                 open_lines.append(f"{'SHORT' if p.side == SELL else 'LONG'} {sym} {p.volume / 100:,.0f} from "
                                   f"{p.price}, now {usd_px.get(sym)}: {reports.signed_ksh(u, rate)}")
         if summary and acct.get("daily_summary") and not dry_run:
-            first = (led.nav_history() or [{"nav": nav_usd}])[0]["nav"]
+            first = capital
             since = prior[-1]["date"] if prior else today
             todays = [e for e in led._read("executions") if e.get("date", "") > since or e.get("date") == today]
             msg = reports.daily_summary(name, nav_usd, prev_nav, first, rate, open_lines,
                                         acct.get("take_profit_multiple"),
                                         acct.get("stop_out_fraction"), todays)
-            messages.append(msg + "\n\n" + health_line(led, secret))
+            vault_line = (f"\n🏦 Vault (banked profit): <b>{reports.ksh(led.vault_total(), rate)}</b>"
+                          if acct.get("profit_vault") else "")
+            messages.append(msg + vault_line + "\n\n" + health_line(led, secret))
 
         # kill switch / profit target: flatten and stop
         hist_navs = [n["nav"] for n in led.nav_history()] or [nav_usd]
-        peak, start_nav = max(hist_navs + [nav_usd]), hist_navs[0]
+        peak, start_nav = max(hist_navs + [nav_usd]), (capital if acct.get("virtual_capital_usd")
+                                                       else hist_navs[0])
         dd = nav_usd / peak - 1
         kill = acct.get("kill_drawdown", cfg["risk"]["kill_drawdown"])
         target_mult = acct.get("take_profit_multiple")
         hit_target = bool(target_mult) and nav_usd >= start_nav * target_mult
         floor = acct.get("stop_out_fraction")
         hit_floor = bool(floor) and nav_usd <= start_nav * floor
+        if hit_target and acct.get("profit_vault") and not led.halted():
+            if dry_run:
+                print(f"[autotrade] {name}: target hit; would close, bank profit and restart")
+                return
+            flat = planner.plan({}, nav_usd, usd_px, positions, specs, max_gross=0, max_pos=0)
+            opened = {p.position_id: p.open_ts for p in positions}
+            for a in flat:
+                ev = c.close_position(a.position_id, a.volume)
+                deal = ev.get("deal", {})
+                led._append("executions", {"date": today, "kind": "close", "symbol": a.symbol,
+                                           "side": SIDE[a.side], "volume": a.volume, "reason": "target reached",
+                                           "price": deal.get("executionPrice"), "deal_id": deal.get("dealId"),
+                                           "pnl_usd": round(reports.realised_usd(deal, fx_rate), 4),
+                                           "entry": deal.get("closePositionDetail", {}).get("entryPrice")})
+                messages.append(reports.trade_closed(name, a.symbol, SIDE[a.side], a.volume / 100,
+                                                     deal.get("executionPrice"), deal, fx_rate, rate,
+                                                     opened.get(a.position_id), "target reached"))
+            new_balance = c.trader()["balance_money"]
+            realised = (acct["virtual_capital_usd"] + (new_balance - baseline) * fx_rate - led.vault_total())
+            banked = sweep_to_vault(led, today, realised, capital)
+            led.add_event(today, "round_complete", f"banked {banked:.4f}")
+            messages.append(f"🎯 <b>{name}</b>: TARGET HIT. Banked {reports.ksh(banked, rate)}; vault now "
+                            f"{reports.ksh(led.vault_total(), rate)}. New round starts with "
+                            f"{reports.ksh(capital, rate)} on the next check.")
+            return
         if led.halted() or (kill is not None and dd <= -kill) or hit_target or hit_floor:
             if not led.halted() and not dry_run:
                 led.add_event(today, "halt", f"target reached: NAV {nav_usd:.2f} >= {target_mult}x start"
@@ -234,6 +271,16 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         led.add_event(today, "rebalance", decision.date().isoformat())   # only mark done when complete
     if lines:
         messages.append("\n".join(lines))
+
+
+def sweep_to_vault(led: Ledger, today: str, realised_trading_usd: float, capital_usd: float) -> float:
+    """Move realised trading balance above capital into the vault. Returns USD banked (0 if none).
+    Losses are never refilled from the vault."""
+    excess = realised_trading_usd - capital_usd
+    if excess <= 0.01:
+        return 0.0
+    led.add_event(today, "vault_sweep", f"{excess:.4f}")
+    return excess
 
 
 def health_line(led: Ledger, secret: str) -> str:

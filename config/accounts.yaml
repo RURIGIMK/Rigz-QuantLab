@@ -34,7 +34,8 @@ accounts:
     max_gross: 60                  # leverage caps sized for the min lot; nothing larger is ever opened
     max_pos: 60
     kill_drawdown: null            # no drawdown kill: bold play only stops at target or stop-out
-    take_profit_multiple: 2.0      # halt at KSh 10,000
+    take_profit_multiple: 2.0      # at KSh 10,000: close, bank the profit, start a new round
+    profit_vault: true             # realised profit above KSh 5,000 is set aside, never traded
     stop_out_fraction: 0.15        # halt where a real 1:100 KSh 5,000 account would be margin-closed
     ksh_per_usd: 129.0             # for reporting in shillings
     daily_summary: true            # nightly account message (Telegram + WhatsApp)
