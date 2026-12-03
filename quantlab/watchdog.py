@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import urllib.request
+from pathlib import Path
 
 from quantlab import notify
 from quantlab.daily import load_config
@@ -68,9 +69,19 @@ def check(now: dt.datetime | None = None) -> list[str]:
     return problems
 
 
+STATE = Path(__file__).resolve().parent.parent / "ledger" / "watchdog_state.json"
+
+
 def main() -> int:
     problems = check()
+    once = "--once-per-day" in sys.argv
+    today = dt.datetime.now(dt.timezone.utc).date().isoformat()
+    if problems and once and STATE.exists() and json.loads(STATE.read_text()).get("last_alert") == today:
+        print("watchdog: problems already alerted today:\n" + "\n".join(problems))
+        return 0
     if problems:
+        if once:
+            STATE.write_text(json.dumps({"last_alert": today}) + "\n")
         notify.send("🚨 <b>Watchdog</b>: needs attention\n" + "\n".join(f"• {p}" for p in problems)
                     + "\n\nTell Claude in the chat and it will diagnose and fix.")
         print("\n".join(problems))
