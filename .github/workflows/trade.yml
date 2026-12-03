@@ -1,6 +1,6 @@
 name: trade
-# Autonomous strategy checks and order execution. Runs every 3 hours on weekdays:
-# GitHub can delay or drop scheduled runs, so redundancy keeps the system on time.
+# Autonomous strategy checks and order execution. Primary trigger: cron-job.org calls
+# workflow_dispatch on time (GitHub's own scheduler drops runs); the schedules below are backup.
 # Safe to repeat: a decision is never executed twice (ledger "rebalance" events).
 # 15:37 UTC is kept for share CFDs (US market open).
 on:
@@ -32,14 +32,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r requirements.txt
-      - name: Execute pending rebalances
+      - name: Fresh prices
+        run: python -m quantlab.ingest --to csv || true   # falls back to committed data
+      - name: Execute pending rebalances (and send the end-of-day report when due)
         run: python -m quantlab.autotrade
       - name: Commit ledger
         if: always()
         run: |
           git config user.name "quantlab-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ledger/
+          git add data/ ledger/
           git diff --cached --quiet && exit 0
           git commit -m "trade: ledger $(date -u +%Y-%m-%d)"
           git pull --rebase origin main
