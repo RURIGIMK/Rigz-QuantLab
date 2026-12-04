@@ -158,8 +158,8 @@ def _google_news(query: str, timeout: float) -> list[dict]:
 
 
 def fetch_news(currency: str, timeout: float = 20) -> dict | None:
-    """Latest headlines for a currency (Google News) and, when GDELT answers, the average tone
-    (-10..+10) of the last 24h of coverage. One attempt each: news never delays trading."""
+    """Latest headlines for a currency (Google News, last 24h) and their hawkish/dovish score.
+    One attempt: news never delays trading. (GDELT's tone feed blocks GitHub's servers, so unused.)"""
     q = NEWS_QUERIES.get(currency)
     if not q:
         return None
@@ -170,15 +170,7 @@ def fetch_news(currency: str, timeout: float = 20) -> dict | None:
         out["headlines"] = allh[:4]
     except Exception as e:  # noqa: BLE001
         print(f"[brain] headlines for {currency} unavailable: {e}")
-    try:
-        url = GDELT_URL + "?" + urllib.parse.urlencode({"query": f"{q} sourcelang:english", "timespan": "24h",
-                                                        "format": "json", "mode": "timelinetone"})
-        tl = json.loads(_get(url, min(timeout, 8)) or b"{}").get("timeline", [])
-        pts = [p["value"] for x in tl for p in x.get("data", []) if p.get("value") is not None]
-        out["tone"] = round(float(np.mean(pts)), 2) if pts else None
-    except Exception as e:  # noqa: BLE001
-        print(f"[brain] tone for {currency} unavailable: {e}")
-    return out if (out["headlines"] or out["tone"] is not None) else None
+    return out if out["headlines"] else None
 
 
 HAWKISH = ("rate hike", "hikes rates", "raise rates", "raises rates", "raising rates", "rate rise", "tighten",
