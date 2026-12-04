@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -84,13 +85,18 @@ def choose(ranking: pd.DataFrame, current: tuple[str, str] | None, banned: list[
 
 # ---------------------------------------------------------------- calendar
 def fetch_calendar(timeout: float = 15) -> list[dict] | None:
-    try:
-        req = urllib.request.Request(CALENDAR_URL, headers={"User-Agent": "rigz-quantlab/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
-    except Exception as e:  # noqa: BLE001 - the calendar is a guard, never a reason to crash
-        print(f"[brain] calendar unavailable: {e}")
-        return None
+    """This week's and (when published) next week's calendar; None if this week's can't be read."""
+    out = None
+    for url in (CALENDAR_URL, CALENDAR_URL.replace("thisweek", "nextweek")):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "rigz-quantlab/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                out = (out or []) + json.loads(r.read())
+        except Exception as e:  # noqa: BLE001 - the calendar is a guard, never a reason to crash
+            print(f"[brain] calendar {url.rsplit('_', 1)[-1]} unavailable: {e}")
+            if out is None:
+                return None
+    return out
 
 
 def upcoming_events(calendar: list[dict] | None, currencies: set[str], now: dt.datetime,
@@ -131,8 +137,14 @@ def fetch_news(currency: str, timeout: float = 20) -> dict | None:
         def get(params):
             url = GDELT_URL + "?" + urllib.parse.urlencode(params)
             req = urllib.request.Request(url, headers={"User-Agent": "rigz-quantlab/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.loads(r.read() or b"{}")
+            for wait in (0, 10, 30):                     # GDELT rate-limits shared CI addresses
+                time.sleep(wait)
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout) as r:
+                        return json.loads(r.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    if e.code != 429 or wait == 30:
+                        raise
         arts = get({**base, "mode": "artlist", "maxrecords": 5, "sort": "datedesc"}).get("articles", [])
         time.sleep(5)                                   # GDELT asks for one request per 5 seconds
         tl = get({**base, "mode": "timelinetone"}).get("timeline", [])
