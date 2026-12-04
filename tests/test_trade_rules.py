@@ -158,10 +158,20 @@ def test_floor_and_restart(tmp_path, monkeypatch):
     assert autotrade.round_capital(led, acct) == pytest.approx(34.80)   # new floor = 90% of KSh 4,489
 
 
-def test_live_config_floor_is_4500():
+def test_live_config_floor_is_3500():
     from quantlab.daily import load_config
     a = load_config()["accounts"]["fx_bold_5k"]
-    assert a["virtual_capital_usd"] * a["stop_out_fraction"] * a["ksh_per_usd"] == pytest.approx(4500, abs=1)
+    assert a["virtual_capital_usd"] * a["stop_out_fraction"] * a["ksh_per_usd"] == pytest.approx(3500, abs=1)
+
+
+def test_half_room_leaves_space_for_a_next_trade(px):
+    from quantlab import brain
+    atr = brain.atr(*(store.load_prices("fx", f) for f in ("high", "low", "close")))
+    acct = {**ACCT, "stop_atr": 2.0, "max_room_per_trade": 0.5}
+    full = autotrade.stop_ksh_for(acct, None, "EURUSD", 1000, px, atr, RATE)
+    assert autotrade.stop_ksh_for(acct, 1500, "EURUSD", 1000, px, atr, RATE) == pytest.approx(min(full, 750))
+    tiny = 0.6 * brain.MIN_STOP_ATR * atr["EURUSD"] * 1000 * RATE      # half would be inside noise -> use all
+    assert autotrade.stop_ksh_for(acct, 2 * tiny / 0.6 * 0.6, "EURUSD", 1000, px, atr, RATE) == pytest.approx(2 * tiny)
 
 
 def test_volatility_stop_differs_by_pair_and_respects_floor(px):

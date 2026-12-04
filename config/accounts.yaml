@@ -43,7 +43,8 @@ accounts:
     stop_loss_ksh: 500             # fallback stop if volatility data is missing; any stop is capped at the room above the floor
     stop_cooldown_days: 21         # after a stop, skip that pair for 21 trading days: next-best pair trades instead
     profit_vault: true             # realised profit above KSh 5,000 is set aside, never traded
-    stop_out_fraction: 0.90        # CAPITAL FLOOR: at KSh 4,500 everything closes and trading stops until the owner restarts it
+    stop_out_fraction: 0.70        # CAPITAL FLOOR (owner's choice 2026-12-04): trading continues after stops down to KSh 3,500, then stops until restarted
+    max_room_per_trade: 0.5        # one trade may risk at most half the room above the floor, so a next-best trade can follow a stop
     ksh_per_usd: 129.0             # for reporting in shillings
     daily_summary: true            # nightly account message (Telegram + WhatsApp)
   live:

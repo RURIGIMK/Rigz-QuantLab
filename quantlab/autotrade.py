@@ -396,12 +396,19 @@ def stop_ksh_for(acct: dict, room_ksh: float | None, symbol: str | None = None, 
     pairs get tight stops and wild pairs wide ones; otherwise the fixed stop_loss_ksh. Never deeper
     than the room left above the floor."""
     stop = acct.get("stop_loss_ksh")
+    min_ok = 0.0
     if acct.get("stop_atr") and symbol and atr and symbol in atr and usd_px:
-        stop = acct["stop_atr"] * atr[symbol] * units * planner.quote_usd(symbol, usd_px) * rate
+        per_price = units * planner.quote_usd(symbol, usd_px) * rate
+        stop = acct["stop_atr"] * atr[symbol] * per_price
+        min_ok = brain.MIN_STOP_ATR * atr[symbol] * per_price
     if room_ksh is None:
         return stop
     room = max(room_ksh, 1.0)
-    return min(stop, room) if stop else room
+    # leave room for a next-best trade: risk at most this share of the room, unless that would put
+    # the stop inside normal noise
+    share = room * acct.get("max_room_per_trade", 1.0)
+    cap = share if share >= min_ok else room
+    return min(stop, cap) if stop else cap
 
 
 def stop_too_tight(acct: dict, stop_ksh: float | None, symbol: str, units: float, usd_px: dict,

@@ -22,7 +22,8 @@ S = np.sign(px / px.shift(252) - 1).to_numpy()
 MOM = np.abs(g["mom"].to_numpy())
 CAP = 5000 / K
 
-def run(i0, horizon, k=None, fixed_ksh=None, tp_mode="fixed", hyst=0.5, cooldown=21, halt_ksh=750, bank_ksh=1000):
+def run(i0, horizon, k=None, fixed_ksh=None, tp_mode="fixed", hyst=0.5, cooldown=21, halt_ksh=750, bank_ksh=1000,
+        room_frac=1.0, min_atr=0.0):
     pot, vault, pos, ban, trades, stops = CAP, 0.0, None, {}, 0, 0
     for i in range(i0, min(n - 1, i0 + horizon)):
         ok = [j for j in range(len(cols)) if S[i, j] != 0 and not np.isnan(MOM[i, j]) and ban.get(j, -1) < i]
@@ -41,7 +42,8 @@ def run(i0, horizon, k=None, fixed_ksh=None, tp_mode="fixed", hyst=0.5, cooldown
             sl_d = k * ATR[i, best] if k else (fixed_ksh / K) / (UNITS * q)
             room_d = (pot - halt_ksh / K) / (UNITS * q)           # a stop may never break the hard floor
             if room_d * UNITS * q * K < 50: return (pot + vault) * K, pot * K, trades, stops
-            sl_d = min(sl_d, room_d)
+            sl_d = min(sl_d, room_d * room_frac if room_d * room_frac >= min_atr * ATR[i, best] else room_d)
+            if sl_d < min_atr * ATR[i, best]: return (pot + vault) * K, pot * K, trades, stops
             tp_d = (bank_ksh / K) / (UNITS * q) if tp_mode == "fixed" else 2 * sl_d
             pos = (best, S[i, best], P[i, best], sl_d, tp_d); pot -= COST * UNITS * BU[i, best]; trades += 1
         if pos is None: continue
@@ -85,6 +87,9 @@ if __name__ == "__main__":
     import sys
     if "--floors" in sys.argv:
         rules = [(f"floor {f:,}: {k}×ATR", dict(k=k, halt_ksh=f)) for f in (4500, 3500, 2500) for k in (1.0, 2.0, 3.0)]
+    if "--final" in sys.argv:
+        rules = [("3,500: 2×ATR, all room", dict(k=2.0, halt_ksh=3500, min_atr=0.5)),
+                 ("3,500: 2×ATR, ≤ half the room", dict(k=2.0, halt_ksh=3500, room_frac=0.5, min_atr=0.5))]
     print(table(rules).round(2).to_string(index=False))
     eu = cols.index("EURUSD"); print("EURUSD ATR14 now (pips):", round(ATR[-1, eu] * 1e4, 1),
                                    "| KSh per pip at 0.01 lot:", round(0.0001 * UNITS * K, 1))

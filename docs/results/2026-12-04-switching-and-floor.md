@@ -17,3 +17,14 @@ More room (KSh 1,000 or 2,000) changed little: the floor was still always reache
 
 Economic-calendar guard and news tone cannot be backtested here (no historical feed): the guard is
 a risk filter; news is logged with each decision for later evaluation, not traded on.
+
+## Update (same night): volatility-sized stops and a KSh 3,500 floor
+
+research/atr_stop_sim.py. Owner's choices: next-best trade after a stop, vault never used, floor
+KSh 3,500. Stop = 2 × the pair's 14-day ATR (best of 1/2/3×ATR under a floor on both 2010–17 and
+2018–26), capped at half the room above the floor so a second trade can follow a stop (unless half
+would sit inside 0.5×ATR of noise). 6-month results, mean total incl. vault: all-room 4,971 / 5,139;
+half-room 4,757 / 5,152; floor reached within 6 months 82% vs 59–63%.
+News: headline hawkish/dovish score per currency (Google News RSS); a NEW trade is skipped when the
+pair's news bias is ≥ 0.5 against it or a shock story (intervention, emergency, war…) involves its
+currencies. Not backtestable; every decision logs the scores so it can be judged on our own data.
