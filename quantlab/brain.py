@@ -196,8 +196,8 @@ def score_headlines(headlines: list[dict]) -> dict:
         dove += dv and not hw
         if any(w in t for w in SHOCK):
             shock.append(h.get("title", ""))
-    n = hawk + dove
-    return {"score": round((hawk - dove) / n, 2) if n else 0.0, "hawkish": hawk, "dovish": dove,
+    # +2 in the denominator: one stray headline can't read as a one-sided story
+    return {"score": round((hawk - dove) / (hawk + dove + 2), 2), "hawkish": hawk, "dovish": dove,
             "shock": shock[:3], "n": len(headlines)}
 
 

@@ -80,7 +80,7 @@ H = lambda *ts: [{"title": t} for t in ts]
 def test_headline_scoring():
     s = brain.score_headlines(H("Fed rate hike seen next week", "US job growth stalls in November",
                                 "Surprise fall in US jobs", "Dollar steady"))
-    assert s["hawkish"] == 1 and s["dovish"] == 2 and s["score"] == pytest.approx(-1 / 3, abs=0.01)
+    assert s["hawkish"] == 1 and s["dovish"] == 2 and s["score"] == pytest.approx(-0.2, abs=0.01)
     assert brain.score_headlines(H("Japan warns of intervention as yen slides"))["shock"]
     assert brain.score_headlines([])["score"] == 0
 
