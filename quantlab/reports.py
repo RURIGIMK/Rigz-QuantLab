@@ -40,7 +40,7 @@ def trade_opened(account: str, symbol: str, side: str, units: float, price: floa
     if target_mult or stop_frac:
         lines += ["" if not rules else "", "Account limits: " + " · ".join(
             x for x in (f"🎯 target {ksh(start_nav * target_mult, rate)}" if target_mult else "",
-                        f"💀 stop-out {ksh(start_nav * stop_frac, rate)}" if stop_frac else "") if x)]
+                        f"🛡 capital floor {ksh(start_nav * stop_frac, rate)} (trading stops there)" if stop_frac else "") if x)]
     return "\n".join(lines)
 
 

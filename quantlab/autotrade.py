@@ -71,11 +71,19 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         specs = c.symbol_specs(ids)
         positions = c.positions()
         id_to_sym = {s.symbol_id: n for n, s in specs.items()}
+        # room above the capital floor: no single trade may lose more than this
+        room_ksh = None
+        if acct.get("virtual_capital_usd") and acct.get("stop_out_fraction"):
+            bal0 = c.trader()["balance_money"]
+            base0 = next((e for e in reversed(led.events()) if e["kind"] == "virtual_baseline_ccy"), None)
+            pot0 = (acct["virtual_capital_usd"] + (bal0 - (float(base0["detail"]) if base0 else bal0)) * fx_rate
+                    - led.vault_total())
+            room_ksh = (pot0 - round_capital(led, acct) * acct["stop_out_fraction"]) * rate
         # per-trade rules: record broker-side stop/take-profit closes, then bank / stop / protect
         changed = record_broker_closes(c, led, name, acct, positions, today, fx_rate, rate, messages,
                                        dry_run)
         changed |= protect_positions(c, led, name, acct, positions, specs, id_to_sym, usd_px, fx_rate,
-                                     rate, today, messages, dry_run)
+                                     rate, today, messages, dry_run, room_ksh=room_ksh)
         if changed:
             positions = c.positions()
         trader = c.trader()
@@ -150,7 +158,8 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         target_mult = acct.get("take_profit_multiple")
         hit_target = bool(target_mult) and nav_usd >= start_nav * target_mult
         floor = acct.get("stop_out_fraction")
-        hit_floor = bool(floor) and nav_usd <= start_nav * floor
+        floor_capital = round_capital(led, acct) if acct.get("virtual_capital_usd") else start_nav
+        hit_floor = bool(floor) and nav_usd <= floor_capital * floor
         if hit_target and acct.get("profit_vault") and not led.halted():
             if dry_run:
                 print(f"[autotrade] {name}: target hit; would close, bank profit and restart")
@@ -178,7 +187,8 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                             f"{reports.ksh(capital, rate)} on the next check.")
             return
         if led.halted() or (kill is not None and dd <= -kill) or hit_target or hit_floor:
-            if not led.halted() and not dry_run:
+            was_halted = led.halted()
+            if not was_halted and not dry_run:
                 led.add_event(today, "halt", f"target reached: NAV {nav_usd:.2f} >= {target_mult}x start"
                               if hit_target else f"stop-out: NAV {nav_usd:.2f}" if hit_floor
                               else f"drawdown {dd:.1%}")
@@ -201,11 +211,14 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                 messages.append(reports.trade_closed(name, a.symbol, SIDE[a.side], a.volume / 100,
                                                      deal.get("executionPrice"), deal, fx_rate, rate,
                                                      opened.get(a.position_id), why_halt))
+            if was_halted and not flat:
+                return                       # already stopped and flat: stay quiet
             messages.append((f"🎯 <b>{name}</b>: TARGET HIT. {reports.ksh(nav_usd, rate)} "
                              f"({nav_usd / start_nav:.2f}x start). "
                              if hit_target else
-                             f"💀 <b>{name}</b>: stop-out. {reports.ksh(nav_usd, rate)} "
-                             f"({nav_usd / start_nav:.0%} of start). "
+                             f"🛡 <b>{name}</b>: CAPITAL FLOOR reached at {reports.ksh(nav_usd, rate)} "
+                             f"(floor {reports.ksh(floor_capital * floor, rate)}). Your capital is protected: "
+                             "nothing more will trade until you restart it (GitHub → Actions → resume-trading). "
                              if hit_floor else f"🛑 <b>{name}</b>: kill switch, drawdown {dd:.1%}. ")
                             + f"Closed {len(flat)} positions; trading halted.")
             return
@@ -249,8 +262,9 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         done, failed = [], []
         for a in actions:
             try:
-                rel = (sltp_points(acct, a.symbol, a.volume / 100, usd_px, specs[a.symbol].digits, rate)
-                       if a.kind == "open" else (None, None))
+                room_now = (nav_usd - floor_capital * floor) * rate if floor else None
+                rel = (sltp_points(acct, a.symbol, a.volume / 100, usd_px, specs[a.symbol].digits, rate,
+                                   room_ksh=room_now) if a.kind == "open" else (None, None))
                 ev = (c.close_position(a.position_id, a.volume) if a.kind == "close"
                       else c.market_order(specs[a.symbol].symbol_id, a.side, a.volume,
                                           f"rigz {decision.date()}", *rel))
@@ -298,16 +312,36 @@ def trade_rules(acct: dict) -> str:
         parts.append(f"bank at +KSh {acct['bank_every_ksh']:,.0f} per trade")
     if acct.get("stop_loss_ksh"):
         parts.append(f"stop-loss at −KSh {acct['stop_loss_ksh']:,.0f} per trade")
+    if acct.get("virtual_capital_usd") and acct.get("stop_out_fraction"):
+        parts.append(f"capital floor KSh {acct['virtual_capital_usd'] * acct['stop_out_fraction'] * acct.get('ksh_per_usd', 129.0):,.0f}: "
+                     "trading stops there")
     return " · ".join(parts)
 
 
+def round_capital(led: Ledger, acct: dict) -> float:
+    """Capital the floor is measured from: the starting capital, or what the owner restarted with."""
+    import json as _json
+    r = [e for e in led.events() if e["kind"] == "round_capital"]
+    return float(_json.loads(r[-1]["detail"])["usd"]) if r else float(acct.get("virtual_capital_usd") or 0)
+
+
+def stop_ksh_for(acct: dict, room_ksh: float | None) -> float | None:
+    """Per-trade stop: the configured stop, but never deeper than the room left above the floor."""
+    stop = acct.get("stop_loss_ksh")
+    if room_ksh is None:
+        return stop
+    room = max(room_ksh, 1.0)
+    return min(stop, room) if stop else room
+
+
 def sltp_points(acct: dict, symbol: str, units: float, usd_px: dict, digits: int,
-                rate: float) -> tuple[int | None, int | None]:
+                rate: float, room_ksh: float | None = None) -> tuple[int | None, int | None]:
     """Relative (1/100000-price-unit) stop-loss and take-profit for a new position."""
     sl = tp = None
-    if acct.get("stop_loss_ksh"):
+    stop = stop_ksh_for(acct, room_ksh)
+    if stop:
         sl = planner.relative_points(planner.protective_distance(
-            symbol, units, acct["stop_loss_ksh"] / rate, usd_px, digits))
+            symbol, units, stop / rate, usd_px, digits))
     if acct.get("bank_every_ksh"):
         tp = planner.relative_points(planner.protective_distance(
             symbol, units, acct["bank_every_ksh"] / rate, usd_px, digits))
@@ -344,13 +378,14 @@ def _close_record(led, today, symbol, side, volume, position_id, deal, fx_rate, 
 
 
 def protect_positions(c, led: Ledger, name: str, acct: dict, positions, specs, id_to_sym, usd_px,
-                      fx_rate: float, rate: float, today: str, messages: list[str], dry_run: bool) -> bool:
+                      fx_rate: float, rate: float, today: str, messages: list[str], dry_run: bool,
+                      room_ksh: float | None = None) -> bool:
     """Per-trade rules, checked every run on top of the broker-side orders:
       * profit >= bank_every_ksh  -> close (the sweep banks it; the same trade reopens)
       * loss  >= stop_loss_ksh    -> close, skip that pair for a while, next-best trade opens
       * otherwise make sure the broker holds a stop-loss / take-profit for the position.
     Returns True if anything was closed."""
-    bank_ksh, stop_ksh = acct.get("bank_every_ksh"), acct.get("stop_loss_ksh")
+    bank_ksh, stop_ksh = acct.get("bank_every_ksh"), stop_ksh_for(acct, room_ksh)
     if not (bank_ksh or stop_ksh):
         return False
     closed = False
@@ -379,14 +414,16 @@ def protect_positions(c, led: Ledger, name: str, acct: dict, positions, specs, i
                                                  deal, fx_rate, rate, p.open_ts, reason))
             closed = True
             continue
-        if p.stop_loss is None or p.take_profit is None:
-            digits = specs[sym].digits
-            units = p.volume / 100
-            sgn = 1 if p.side == BUY else -1
-            sl = (round(p.price - sgn * planner.protective_distance(sym, units, stop_ksh / rate, usd_px, digits),
-                        digits) if stop_ksh else None)
-            tp = (round(p.price + sgn * planner.protective_distance(sym, units, bank_ksh / rate, usd_px, digits),
-                        digits) if bank_ksh else None)
+        digits = specs[sym].digits
+        units = p.volume / 100
+        sgn = 1 if p.side == BUY else -1
+        sl = (round(p.price - sgn * planner.protective_distance(sym, units, stop_ksh / rate, usd_px, digits),
+                    digits) if stop_ksh else None)
+        tp = (round(p.price + sgn * planner.protective_distance(sym, units, bank_ksh / rate, usd_px, digits),
+                    digits) if bank_ksh else None)
+        too_loose = (sl is not None and p.stop_loss is not None
+                     and (p.stop_loss - sl) * sgn < -2 * 10 ** -digits)     # broker stop below the floor
+        if p.stop_loss is None or p.take_profit is None or too_loose:
             if dry_run:
                 print(f"[autotrade] {name}: would attach stop-loss {sl} / take-profit {tp} to {side} {sym}")
                 continue

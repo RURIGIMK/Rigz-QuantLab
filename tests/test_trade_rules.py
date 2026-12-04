@@ -128,3 +128,37 @@ def test_live_config_has_the_rules():
     a = load_config()["accounts"]["fx_bold_5k"]
     assert a["bank_every_ksh"] == 1000 and a["stop_loss_ksh"] == 500 and a["take_profit_multiple"] is None
     json.dumps(a)
+
+
+def test_stop_never_deeper_than_room_above_floor(px, tmp_path):
+    assert autotrade.stop_ksh_for(ACCT, 500) == 500
+    assert autotrade.stop_ksh_for(ACCT, 180) == 180          # after a small loss, the stop tightens
+    assert autotrade.stop_ksh_for(ACCT, None) == 500
+    # an existing broker stop below the floor gets tightened
+    led, c = Ledger("t", 0, tmp_path), FakeClient()
+    p = _pos(px, "EURUSD", SELL, 0)
+    loose = p.price + 0.0060                                  # -KSh 774: past a KSh 300 room
+    p = Position(80, 1, SELL, 100_000, p.price, 0, loose, p.price - 0.0077)
+    autotrade.protect_positions(c, led, "t", ACCT, [p], SPECS, ID2SYM, px, 1.0, RATE, "2026-12-04", [], False,
+                                room_ksh=300)
+    _, _, sl, _ = c.calls[0]
+    assert (sl - p.price) * 1000 * RATE == pytest.approx(300, abs=2)
+
+
+def test_floor_and_restart(tmp_path, monkeypatch):
+    from quantlab import resume as res
+    led = Ledger("fx_bold_5k", 0, tmp_path)
+    acct = {"virtual_capital_usd": 38.76, "stop_out_fraction": 0.9}
+    assert autotrade.round_capital(led, acct) == 38.76        # floor = KSh 4,500
+    led.add_event("2026-12-10", "halt", "floor")
+    led.add_nav("2026-12-10", 34.80, 34.80, {})
+    monkeypatch.setattr(res, "Ledger", lambda n, c: Ledger(n, c, tmp_path))
+    msg = res.resume("fx_bold_5k", send=False)
+    assert not led.halted() and "restarted" in msg
+    assert autotrade.round_capital(led, acct) == pytest.approx(34.80)   # new floor = 90% of KSh 4,489
+
+
+def test_live_config_floor_is_4500():
+    from quantlab.daily import load_config
+    a = load_config()["accounts"]["fx_bold_5k"]
+    assert a["virtual_capital_usd"] * a["stop_out_fraction"] * a["ksh_per_usd"] == pytest.approx(4500, abs=1)

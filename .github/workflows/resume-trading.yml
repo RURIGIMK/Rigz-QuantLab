@@ -1,0 +1,40 @@
+name: resume-trading
+# Restart trading after the capital floor stopped it. Your decision only:
+# GitHub app → Actions → resume-trading → Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      account: {description: "Account", required: false, default: "fx_bold_5k"}
+      confirm: {description: "Type YES to restart trading with the current balance", required: true}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ledger-writer
+  cancel-in-progress: false
+
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - env:
+          ACCOUNT: ${{ inputs.account }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "YES" ]; then echo "Not confirmed; nothing changed."; exit 1; fi
+          python -m quantlab.resume "$ACCOUNT"
+      - run: |
+          git config user.name "quantlab-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ledger/
+          git commit -m "resume: ${{ inputs.account }}" || exit 0
+          git pull --rebase origin main
+          git push
