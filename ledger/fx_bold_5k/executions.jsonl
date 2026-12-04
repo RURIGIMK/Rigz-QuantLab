@@ -1,2 +1,3 @@
 {"date": "2026-11-25", "deal_id": 337473019, "decision_date": "2026-11-25", "kind": "open", "position_id": 268136475, "price": 1.09445, "side": "SELL", "symbol": "EURUSD", "volume": 100000}
 {"date": "2026-12-04", "deal_id": 340931501, "entry": 1.09445, "kind": "close", "pnl_usd": 11.5276, "position_id": 268136475, "price": 1.08301, "reason": "profit reached +KSh 1,422: banking it", "side": "SELL", "symbol": "EURUSD", "volume": 100000}
+{"date": "2026-12-04", "deal_id": 340931932, "decision_date": "2026-12-04", "kind": "open", "position_id": 272669991, "price": 1.083, "reason": "signal moved to SHORT EURUSD", "side": "SELL", "symbol": "EURUSD", "volume": 100000}
