@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -127,34 +126,46 @@ def event_block(symbol: str, events: list[dict], now: dt.datetime) -> dict | Non
 
 
 # ---------------------------------------------------------------- news
+def _get(url: str, timeout: float) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (rigz-quantlab news watch)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _google_news(query: str, timeout: float) -> list[dict]:
+    """Latest headlines from Google News RSS (free, no key)."""
+    import xml.etree.ElementTree as ET
+    url = ("https://news.google.com/rss/search?" +
+           urllib.parse.urlencode({"q": f"{query} when:1d", "hl": "en-US", "gl": "US", "ceid": "US:en"}))
+    root = ET.fromstring(_get(url, timeout))
+    out = []
+    for it in root.iter("item"):
+        src = it.find("source")
+        out.append({"title": (it.findtext("title") or "")[:160], "url": it.findtext("link") or "",
+                    "source": src.text if src is not None else "", "published": it.findtext("pubDate") or ""})
+    return out[:3]
+
+
 def fetch_news(currency: str, timeout: float = 20) -> dict | None:
-    """Latest headlines and the average tone (-10..+10) of the last 24h of coverage (GDELT)."""
+    """Latest headlines for a currency (Google News) and, when GDELT answers, the average tone
+    (-10..+10) of the last 24h of coverage. One attempt each: news never delays trading."""
     q = NEWS_QUERIES.get(currency)
     if not q:
         return None
-    base = {"query": f"{q} sourcelang:english", "timespan": "24h", "format": "json"}
+    out = {"tone": None, "headlines": []}
     try:
-        def get(params):
-            url = GDELT_URL + "?" + urllib.parse.urlencode(params)
-            req = urllib.request.Request(url, headers={"User-Agent": "rigz-quantlab/1.0"})
-            for wait in (0, 10, 30):                     # GDELT rate-limits shared CI addresses
-                time.sleep(wait)
-                try:
-                    with urllib.request.urlopen(req, timeout=timeout) as r:
-                        return json.loads(r.read() or b"{}")
-                except urllib.error.HTTPError as e:
-                    if e.code != 429 or wait == 30:
-                        raise
-        arts = get({**base, "mode": "artlist", "maxrecords": 5, "sort": "datedesc"}).get("articles", [])
-        time.sleep(5)                                   # GDELT asks for one request per 5 seconds
-        tl = get({**base, "mode": "timelinetone"}).get("timeline", [])
-        pts = [p["value"] for s in tl for p in s.get("data", []) if p.get("value") is not None]
-        return {"tone": round(float(np.mean(pts)), 2) if pts else None,
-                "headlines": [{"title": a.get("title", "")[:160], "source": a.get("domain", ""),
-                               "url": a.get("url", "")} for a in arts[:3]]}
+        out["headlines"] = _google_news(q.replace('"', ""), timeout)
     except Exception as e:  # noqa: BLE001
-        print(f"[brain] news for {currency} unavailable: {e}")
-        return None
+        print(f"[brain] headlines for {currency} unavailable: {e}")
+    try:
+        url = GDELT_URL + "?" + urllib.parse.urlencode({"query": f"{q} sourcelang:english", "timespan": "24h",
+                                                        "format": "json", "mode": "timelinetone"})
+        tl = json.loads(_get(url, timeout) or b"{}").get("timeline", [])
+        pts = [p["value"] for x in tl for p in x.get("data", []) if p.get("value") is not None]
+        out["tone"] = round(float(np.mean(pts)), 2) if pts else None
+    except Exception as e:  # noqa: BLE001
+        print(f"[brain] tone for {currency} unavailable: {e}")
+    return out if (out["headlines"] or out["tone"] is not None) else None
 
 
 # ---------------------------------------------------------------- the decision
