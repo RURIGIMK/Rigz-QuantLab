@@ -168,12 +168,22 @@ with tab_brain:
         ev = last.get("events_48h") or []
         st.markdown("**High-impact events in the next 48 h** (no new trade 2 h before / 30 min after)")
         st.dataframe(pd.DataFrame(ev), hide_index=True) if ev else st.write("none for these currencies")
+        for sym, stp in (last.get("stops") or {}).items():
+            st.write(f"🛡 Stop for {sym}: {stp['stop_pips']} pips = KSh {stp['stop_ksh']:,} "
+                     f"(pair's 14-day average range: {stp['atr_pips']} pips)")
         news = {k: v for k, v in (last.get("news") or {}).items() if v}
         if news:
-            st.markdown("**News (last 24 h; recorded as context, not traded on)**")
+            st.markdown("**News (last 24 h)**: hawkish headlines support a currency, dovish ones weaken it. "
+                        "A NEW trade is skipped when the news leans clearly against it or a shock story "
+                        "involves its currencies.")
+            if last.get("news_bias"):
+                st.dataframe(pd.DataFrame([{"pair": k, "news bias (+ favours LONG)": v}
+                                           for k, v in last["news_bias"].items()]), hide_index=True)
             for ccy, v in news.items():
-                tone = v.get("tone")
-                st.write(f"**{ccy}** · average tone {tone if tone is not None else 'n/a'} (−10 negative … +10 positive)")
+                sig = v.get("signal") or {}
+                st.write(f"**{ccy}** · news score {sig.get('score', 0):+.2f} "
+                         f"({sig.get('hawkish', 0)} hawkish, {sig.get('dovish', 0)} dovish of {sig.get('n', 0)} headlines)"
+                         + (f" · ⚠️ shock: {sig['shock'][0]}" if sig.get("shock") else ""))
                 for h in v.get("headlines", []):
                     st.write(f"  – [{h['title']}]({h['url']}) · {h['source']}")
         st.markdown("**Decision history**")

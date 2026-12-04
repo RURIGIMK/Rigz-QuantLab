@@ -72,3 +72,31 @@ def test_decide_waits_instead_of_opening_into_an_event(hist):
     assert d2["action"] == "open"
     d3 = brain.decide(hist, None, [], NOW, None)
     assert any("calendar unavailable" in x for x in d3["reasons"])
+
+
+H = lambda *ts: [{"title": t} for t in ts]
+
+
+def test_headline_scoring():
+    s = brain.score_headlines(H("Fed rate hike seen next week", "US job growth stalls in November",
+                                "Surprise fall in US jobs", "Dollar steady"))
+    assert s["hawkish"] == 1 and s["dovish"] == 2 and s["score"] == pytest.approx(-1 / 3, abs=0.01)
+    assert brain.score_headlines(H("Japan warns of intervention as yen slides"))["shock"]
+    assert brain.score_headlines([])["score"] == 0
+
+
+def test_news_vetoes_a_new_trade_against_it(hist):
+    r = brain.rank(hist)
+    top, d = r.index[0], r.iloc[0].direction
+    base, quote = top[:3], top[3:]
+    strong = {"signal": {"score": 1.0, "shock": []}}
+    weak = {"signal": {"score": -1.0, "shock": []}}
+    against = {base: strong if d == "SHORT" else weak, quote: weak if d == "SHORT" else strong}
+    dec = brain.decide(hist, None, [], NOW + dt.timedelta(hours=6), [], news=against)
+    assert dec["target"] != f"{d} {top}" and any("skipped" in x for x in dec["reasons"])
+    # the same news does not throw out a trade already open (the broker stop protects it)
+    dec2 = brain.decide(hist, (top, d), [], NOW + dt.timedelta(hours=6), [], news=against)
+    assert dec2["action"] == "hold"
+    shock = {base: {"signal": {"score": 0, "shock": ["Emergency rate meeting called"]}}}
+    dec3 = brain.decide(hist, None, [], NOW + dt.timedelta(hours=6), [], news=shock)
+    assert dec3["target"] != f"{d} {top}"

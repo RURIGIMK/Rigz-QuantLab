@@ -39,7 +39,8 @@ accounts:
     kill_drawdown: null            # no drawdown kill: bold play only stops at target or stop-out
     take_profit_multiple: null     # replaced by per-trade banking below (pot resets to KSh 5,000 each bank)
     bank_every_ksh: 1000           # take-profit: a trade up KSh 1,000 closes, profit goes to the vault, trade reopens
-    stop_loss_ksh: 500             # stop-loss at the broker; never deeper than the room left above the floor
+    stop_atr: 2.0                  # stop-loss = 2 × the pair's 14-day average range, re-sized for every trade, held at the broker
+    stop_loss_ksh: 500             # fallback stop if volatility data is missing; any stop is capped at the room above the floor
     stop_cooldown_days: 21         # after a stop, skip that pair for 21 trading days: next-best pair trades instead
     profit_vault: true             # realised profit above KSh 5,000 is set aside, never traded
     stop_out_fraction: 0.90        # CAPITAL FLOOR: at KSh 4,500 everything closes and trading stops until the owner restarts it

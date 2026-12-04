@@ -162,3 +162,17 @@ def test_live_config_floor_is_4500():
     from quantlab.daily import load_config
     a = load_config()["accounts"]["fx_bold_5k"]
     assert a["virtual_capital_usd"] * a["stop_out_fraction"] * a["ksh_per_usd"] == pytest.approx(4500, abs=1)
+
+
+def test_volatility_stop_differs_by_pair_and_respects_floor(px):
+    from quantlab import brain
+    hi, lo, cl = (store.load_prices("fx", f) for f in ("high", "low", "close"))
+    atr = brain.atr(hi, lo, cl)
+    acct = {**ACCT, "stop_atr": 2.0}
+    eu = autotrade.stop_ksh_for(acct, None, "EURUSD", 1000, px, atr, RATE)
+    gb = autotrade.stop_ksh_for(acct, None, "GBPJPY", 1000, px, atr, RATE)
+    assert eu == pytest.approx(2 * atr["EURUSD"] * 1000 * RATE, rel=1e-6)
+    assert gb != pytest.approx(eu, rel=0.05)                       # each pair gets its own stop
+    assert autotrade.stop_ksh_for(acct, 300, "EURUSD", 1000, px, atr, RATE) == 300   # floor caps it
+    assert autotrade.stop_too_tight(acct, 50, "EURUSD", 1000, px, atr, RATE)
+    assert not autotrade.stop_too_tight(acct, eu, "EURUSD", 1000, px, atr, RATE)
