@@ -158,10 +158,16 @@ def test_floor_and_restart(tmp_path, monkeypatch):
     assert autotrade.round_capital(led, acct) == pytest.approx(34.80)   # new floor = 90% of KSh 4,489
 
 
-def test_live_config_floor_is_3500():
+def test_two_floors_4500_then_3500(tmp_path):
     from quantlab.daily import load_config
     a = load_config()["accounts"]["fx_bold_5k"]
-    assert a["virtual_capital_usd"] * a["stop_out_fraction"] * a["ksh_per_usd"] == pytest.approx(3500, abs=1)
+    assert a["floors_ksh"] == [4500, 3500]
+    led = Ledger("t", 0, tmp_path)
+    assert autotrade.floor_usd(led, a, 38.76) * a["ksh_per_usd"] == pytest.approx(4500)
+    led.add_event("2026-12-10", "halt", "floor"); led.add_event("2026-12-11", "resume", "owner")
+    assert autotrade.floor_usd(led, a, 38.76) * a["ksh_per_usd"] == pytest.approx(3500)
+    led.add_event("2026-12-20", "halt", "floor"); led.add_event("2026-12-21", "resume", "owner")
+    assert autotrade.floor_usd(led, a, 38.76) * a["ksh_per_usd"] == pytest.approx(3500)   # never lower
 
 
 def test_half_room_leaves_space_for_a_next_trade(px):

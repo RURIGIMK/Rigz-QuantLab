@@ -2,8 +2,8 @@
 
     python -m quantlab.resume fx_bold_5k
 
-Starts a new round from the account's current trading money; the floor is set again at
-stop_out_fraction of that amount (e.g. restart with KSh 4,500 -> new floor KSh 4,050).
+Starts a new round from the account's current trading money. With floors_ksh (e.g. [4500, 3500])
+the floor moves to the next level; otherwise it is stop_out_fraction of the new capital.
 """
 from __future__ import annotations
 
@@ -27,9 +27,11 @@ def resume(name: str, send: bool = True) -> str:
         today = dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).date().isoformat()
         led.add_event(today, "round_capital", json.dumps({"usd": round(pot, 4)}))
         led.add_event(today, "resume", "restarted by owner")
-        rate, frac = acct.get("ksh_per_usd", 129.0), acct.get("stop_out_fraction") or 0
+        from quantlab.autotrade import floor_usd
+        rate = acct.get("ksh_per_usd", 129.0)
+        fl = floor_usd(led, acct, pot) or 0
         msg = (f"▶️ <b>{name}</b> restarted by you with {reports.ksh(pot, rate)}. "
-               f"New capital floor: {reports.ksh(pot * frac, rate)}.")
+               f"New capital floor: {reports.ksh(fl, rate)}.")
     if send:
         notify.send(msg)
     print(msg)

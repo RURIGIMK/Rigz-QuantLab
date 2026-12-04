@@ -77,12 +77,12 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                             store.load_prices("fx", "close"))
         # room above the capital floor: no single trade may lose more than this
         room_ksh = None
-        if acct.get("virtual_capital_usd") and acct.get("stop_out_fraction"):
+        if acct.get("virtual_capital_usd") and (acct.get("stop_out_fraction") or acct.get("floors_ksh")):
             bal0 = c.trader()["balance_money"]
             base0 = next((e for e in reversed(led.events()) if e["kind"] == "virtual_baseline_ccy"), None)
             pot0 = (acct["virtual_capital_usd"] + (bal0 - (float(base0["detail"]) if base0 else bal0)) * fx_rate
                     - led.vault_total())
-            room_ksh = (pot0 - round_capital(led, acct) * acct["stop_out_fraction"]) * rate
+            room_ksh = (pot0 - floor_usd(led, acct, acct["virtual_capital_usd"])) * rate
         # per-trade rules: record broker-side stop/take-profit closes, then bank / stop / protect
         changed = record_broker_closes(c, led, name, acct, positions, today, fx_rate, rate, messages,
                                        dry_run)
@@ -174,9 +174,8 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         kill = acct.get("kill_drawdown", cfg["risk"]["kill_drawdown"])
         target_mult = acct.get("take_profit_multiple")
         hit_target = bool(target_mult) and nav_usd >= start_nav * target_mult
-        floor = acct.get("stop_out_fraction")
-        floor_capital = round_capital(led, acct) if acct.get("virtual_capital_usd") else start_nav
-        hit_floor = bool(floor) and nav_usd <= floor_capital * floor
+        floor_level = floor_usd(led, acct, start_nav)
+        hit_floor = floor_level is not None and nav_usd <= floor_level
         if hit_target and acct.get("profit_vault") and not led.halted():
             if dry_run:
                 print(f"[autotrade] {name}: target hit; would close, bank profit and restart")
@@ -234,7 +233,7 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                              f"({nav_usd / start_nav:.2f}x start). "
                              if hit_target else
                              f"🛡 <b>{name}</b>: CAPITAL FLOOR reached at {reports.ksh(nav_usd, rate)} "
-                             f"(floor {reports.ksh(floor_capital * floor, rate)}). Your capital is protected: "
+                             f"(floor {reports.ksh(floor_level, rate)}). Your capital is protected: "
                              "nothing more will trade until you restart it (GitHub → Actions → resume-trading). "
                              if hit_floor else f"🛑 <b>{name}</b>: kill switch, drawdown {dd:.1%}. ")
                             + f"Closed {len(flat)} positions; trading halted.")
@@ -261,8 +260,20 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
             if acct.get("news", True):
                 cands = brain.candidates(signal_px.loc[:decision], banned) + ([cur[0]] if cur else [])
                 news = {c: brain.fetch_news(c) for c in sorted({x for s_ in cands for x in (s_[:3], s_[3:])})}
-            brain_rec = brain.decide(signal_px.loc[:decision], cur, banned, now, brain.fetch_calendar(),
-                                     margin=acct.get("switch_margin", brain.SWITCH_MARGIN), news=news)
+            # only pairs whose normal daily noise fits inside the room above the floor can be protected
+            unprotectable = []
+            if atr and room_ksh is not None:
+                for sym_ in signal_px.columns:
+                    if sym_ in specs and sym_ in atr and (cur is None or sym_ != cur[0]):
+                        need = brain.MIN_STOP_ATR * atr[sym_] * specs[sym_].min_volume / 100 \
+                            * planner.quote_usd(sym_, usd_px) * rate
+                        if (nav_usd - floor_level) * rate < need:
+                            unprotectable.append(sym_)
+            brain_rec = brain.decide(signal_px.loc[:decision], cur, banned + unprotectable, now,
+                                     brain.fetch_calendar(), margin=acct.get("switch_margin", brain.SWITCH_MARGIN),
+                                     news=news)
+            if unprotectable:
+                brain_rec["reasons"].append("too volatile for the room above the floor: " + ", ".join(unprotectable))
             brain_rec["news"] = news
             tp = brain_rec.pop("target_pair")
             if brain_rec["action"] == "wait":
@@ -304,7 +315,7 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         done, failed = [], []
         for a in actions:
             try:
-                room_now = (nav_usd - floor_capital * floor) * rate if floor else None
+                room_now = (nav_usd - floor_level) * rate if floor_level is not None else None
                 if a.kind == "open":
                     stop_now = stop_ksh_for(acct, room_now, a.symbol, a.volume / 100, usd_px, atr, rate)
                     if stop_too_tight(acct, stop_now, a.symbol, a.volume / 100, usd_px, atr, rate):
@@ -355,7 +366,7 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
     messages.extend(trade_msgs)
     if brain_rec is not None:
         brain_rec.update({"date": today, "nav_ksh": round(nav_usd * rate),
-                          "floor_ksh": round(floor_capital * floor * rate) if floor else None,
+                          "floor_ksh": round(floor_level * rate) if floor_level is not None else None,
                           "executed": [f"{a.kind} {SIDE[a.side]} {a.symbol}" for a in done],
                           "failed": failed})
         led._append("decisions", brain_rec)
@@ -377,10 +388,27 @@ def trade_rules(acct: dict) -> str:
                      "held at the broker")
     elif acct.get("stop_loss_ksh"):
         parts.append(f"stop-loss at −KSh {acct['stop_loss_ksh']:,.0f} per trade")
-    if acct.get("virtual_capital_usd") and acct.get("stop_out_fraction"):
+    if acct.get("floors_ksh"):
+        f = acct["floors_ksh"]
+        parts.append(f"capital floor KSh {f[0]:,.0f}: trading pauses there"
+                     + (f"; if you restart it, the last floor is KSh {f[-1]:,.0f}" if len(f) > 1 else ""))
+    elif acct.get("virtual_capital_usd") and acct.get("stop_out_fraction"):
         parts.append(f"capital floor KSh {acct['virtual_capital_usd'] * acct['stop_out_fraction'] * acct.get('ksh_per_usd', 129.0):,.0f}: "
                      "trading stops there")
     return " · ".join(parts)
+
+
+def floor_usd(led: Ledger, acct: dict, start_nav: float) -> float | None:
+    """Where trading stops. `floors_ksh: [4500, 3500]` = pause at KSh 4,500; each restart by the owner
+    moves to the next floor (the last one repeats). Otherwise stop_out_fraction × round capital."""
+    floors = acct.get("floors_ksh")
+    if floors:
+        restarts = sum(1 for e in led.events() if e["kind"] == "resume")
+        return floors[min(restarts, len(floors) - 1)] / acct.get("ksh_per_usd", 129.0)
+    frac = acct.get("stop_out_fraction")
+    if not frac:
+        return None
+    return (round_capital(led, acct) if acct.get("virtual_capital_usd") else start_nav) * frac
 
 
 def round_capital(led: Ledger, acct: dict) -> float:

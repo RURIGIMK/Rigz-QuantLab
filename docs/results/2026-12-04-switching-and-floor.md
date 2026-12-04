@@ -28,3 +28,15 @@ half-room 4,757 / 5,152; floor reached within 6 months 82% vs 59–63%.
 News: headline hawkish/dovish score per currency (Google News RSS); a NEW trade is skipped when the
 pair's news bias is ≥ 0.5 against it or a shock story (intervention, emergency, war…) involves its
 currencies. Not backtestable; every decision logs the scores so it can be judged on our own data.
+
+## Probability of reaching the floor (live rules; research/floor_probability_run.py)
+
+Only pairs whose stop can sit outside 0.5×ATR of noise are traded. Starts every month 2010–2026:
+
+| Floor | stopped ≤1 week | ≤1 month | ≤3 months | ≤1 year | ended ahead (incl. vault) | avg total |
+|---|---|---|---|---|---|---|
+| KSh 4,500 | 57% | 84% | 92% | 93% | ~30% | ~KSh 5,050 |
+| KSh 3,500 | 40% | 78% | 91% | 94% | ~37% | ~KSh 5,000 |
+
+Both > 50%, so by the owner's rule: floors [4,500, 3,500] — pause at 4,500; 3,500 only after a
+manual restart.
