@@ -71,7 +71,7 @@ c[1].metric("Active accounts", ", ".join(enabled) or "none")
 c[2].metric("Kill switch", "TRIPPED" if any(ledger(n).halted() for n in enabled) else "armed")
 c[3].metric("Telegram", "connected" if telegram_ok else "not connected")
 
-tab_acct, tab_research, tab_data = st.tabs(["Accounts", "Research", "Data health"])
+tab_acct, tab_brain, tab_research, tab_data = st.tabs(["Accounts", "Decisions", "Research", "Data health"])
 
 # ---------------------------------------------------------------- accounts
 with tab_acct:
@@ -141,6 +141,46 @@ with tab_acct:
                 st.dataframe(f[["order_id", "symbol", "side", "signal_price", "price", "slippage_bps"]],
                              hide_index=True)
         st.divider()
+
+# ---------------------------------------------------------------- decisions
+with tab_brain:
+    st.caption("Every check the decision engine makes (about every 2 hours on weekdays): what it held, "
+               "how it ranked every pair, what it did and why, the high-impact events ahead and the news.")
+    brain_accts = [n for n, a in CFG["accounts"].items() if a.get("selector") == "brain"]
+    for name in brain_accts:
+        recs = ledger(name)._read("decisions")
+        st.subheader(name)
+        if not recs:
+            st.info("No decisions logged yet: the first one appears after the next trading check.")
+            continue
+        last = recs[-1]
+        c = st.columns(4)
+        c[0].metric("Last check (UTC)", last["time_utc"][:16].replace("T", " "))
+        c[1].metric("Action", last["action"])
+        c[2].metric("Holding / target", last.get("target") or "nothing")
+        c[3].metric("Room above floor", f"KSh {last['nav_ksh'] - last['floor_ksh']:,}"
+                    if last.get("floor_ksh") is not None else "n/a")
+        for r in last["reasons"]:
+            st.write("• " + r)
+        st.markdown("**How every pair ranked** (strength = 3-month move in σ of its own volatility; "
+                    "direction = 12-month trend)")
+        st.dataframe(pd.DataFrame(last["ranking"]), hide_index=True)
+        ev = last.get("events_48h") or []
+        st.markdown("**High-impact events in the next 48 h** (no new trade 2 h before / 30 min after)")
+        st.dataframe(pd.DataFrame(ev), hide_index=True) if ev else st.write("none for these currencies")
+        news = {k: v for k, v in (last.get("news") or {}).items() if v}
+        if news:
+            st.markdown("**News (last 24 h; recorded as context, not traded on)**")
+            for ccy, v in news.items():
+                tone = v.get("tone")
+                st.write(f"**{ccy}** · average tone {tone if tone is not None else 'n/a'} (−10 negative … +10 positive)")
+                for h in v.get("headlines", []):
+                    st.write(f"  – [{h['title']}]({h['url']}) · {h['source']}")
+        st.markdown("**Decision history**")
+        hist = pd.DataFrame([{"time (UTC)": r["time_utc"][:16].replace("T", " "), "action": r["action"],
+                              "target": r.get("target"), "executed": ", ".join(r.get("executed", [])),
+                              "why": r["reasons"][0]} for r in reversed(recs)])
+        st.dataframe(hist, hide_index=True)
 
 # ---------------------------------------------------------------- research
 with tab_research:

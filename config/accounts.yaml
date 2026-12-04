@@ -29,6 +29,9 @@ accounts:
     virtual_capital_usd: 38.76     # KSh 5,000 at ~129 KES/USD; the demo is traded as if it held only this
     market: fx
     strategy: fx_bold_slow        # switched 2026-11-27 from fx_bold (see docs/results/2026-11-27-fx-bold-variants.md)
+    selector: brain               # decision engine: ranks all pairs every run, switches only for a clearly better trade
+    switch_margin: 0.5            # a challenger must be 0.5σ stronger to replace the open trade
+    news: true                    # record headlines + tone per currency with every decision (context only)
     rebalance: daily
     sizing: min_lot                # one 0.01-lot position (~30x leverage at this size)
     max_gross: 60                  # leverage caps sized for the min lot; nothing larger is ever opened

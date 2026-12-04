@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from quantlab import notify, reports, store, strategies
+from quantlab import brain, notify, reports, store, strategies
 from quantlab.brokers import planner, tokens
 from quantlab.brokers.ctrader import BUY, SELL, CTraderClient
 from quantlab.daily import build_strategy, latest_decision_date, load_config
@@ -147,6 +147,19 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                           if acct.get("profit_vault") else "")
             if trade_rules(acct):
                 vault_line += f"\n📏 Rules: {trade_rules(acct)}"
+            decs = [d for d in led._read("decisions") if d.get("date") == today]
+            if decs:
+                acts = {}
+                for d in decs:
+                    acts[d["action"]] = acts.get(d["action"], 0) + 1
+                vault_line += (f"\n🧠 Decisions today: {len(decs)} checks ("
+                               + ", ".join(f"{k} {v}" for k, v in acts.items())
+                               + f"). Latest: {html.escape(decs[-1]['reasons'][0])}")
+                evs = decs[-1].get("events_48h") or []
+                if evs:
+                    vault_line += "\n📅 Next high-impact: " + "; ".join(
+                        f"{e['currency']} {html.escape(e['title'])} {e['time_utc'][5:16].replace('T', ' ')} UTC"
+                        for e in evs[:3])
             messages.append(msg + vault_line + "\n\n" + health_line(led, secret))
 
         # kill switch / profit target: flatten and stop
@@ -232,8 +245,30 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         pickable = signal_px.drop(columns=[b for b in banned if b in signal_px.columns])
         if banned:
             print(f"[autotrade] {name}: cooling down after a stop-loss: {banned}")
-        strat = (getattr(strategies, acct["strategy"])() if acct.get("strategy") else build_strategy(cfg))
-        target = strat(pickable.loc[:decision])
+        brain_rec = None
+        if acct.get("selector") == "brain":
+            # decision engine: rank all pairs, hold/switch with a margin, guard high-impact events
+            cur = None
+            if len(holdings) == 1:
+                (hs, hq), = holdings.items()
+                cur = (hs, "LONG" if hq > 0 else "SHORT")
+            now = dt.datetime.now(dt.timezone.utc)
+            brain_rec = brain.decide(signal_px.loc[:decision], cur, banned, now, brain.fetch_calendar(),
+                                     margin=acct.get("switch_margin", brain.SWITCH_MARGIN))
+            tp = brain_rec.pop("target_pair")
+            if brain_rec["action"] == "wait":
+                keep = cur and any(r["symbol"] == cur[0] and r["direction"] == cur[1] and not r["cooling_down"]
+                                   for r in brain_rec["ranking"])
+                tp = cur if keep else None
+            target = pd.Series({tp[0]: 1.0 if tp[1] == "LONG" else -1.0}) if tp else pd.Series(dtype=float)
+            if not dry_run and acct.get("news", True):
+                news_ccys = {c for x in (cur, tp) if x for c in (x[0][:3], x[0][3:])}
+                brain_rec["news"] = {c: brain.fetch_news(c) for c in sorted(news_ccys)}
+            print(f"[autotrade] {name}: brain → {brain_rec['action']} {brain_rec['target']}: "
+                  f"{' | '.join(brain_rec['reasons'])}")
+        else:
+            strat = (getattr(strategies, acct["strategy"])() if acct.get("strategy") else build_strategy(cfg))
+            target = strat(pickable.loc[:decision])
         cash_sym = cfg["strategy"]["cash_symbol"]
         trade_target = {k: v for k, v in target.items() if k != cash_sym}   # cash proxy = stay flat
         if acct.get("sizing") == "min_lot":
@@ -257,7 +292,8 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
         lbs = {"fx_bold": (21, 63, 126, 252), "fx_bold_slow": (252,)}.get(acct.get("strategy", ""))
         why = strategies.fx_bold_explain(pickable.loc[:decision], lookbacks=lbs) if lbs else None
         opened = {p.position_id: p.open_ts for p in positions}
-        new_pick = (f"signal moved to {why['direction']} {why['symbol']}" if why else "rebalance")
+        new_pick = (brain_rec["reasons"][0] if brain_rec else
+                    f"signal moved to {why['direction']} {why['symbol']}" if why else "rebalance")
         trade_msgs = []
         done, failed = [], []
         for a in actions:
@@ -297,6 +333,12 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                 failed.append(f"{a.symbol}: {e}")
 
     messages.extend(trade_msgs)
+    if brain_rec is not None:
+        brain_rec.update({"date": today, "nav_ksh": round(nav_usd * rate),
+                          "floor_ksh": round(floor_capital * floor * rate) if floor else None,
+                          "executed": [f"{a.kind} {SIDE[a.side]} {a.symbol}" for a in done],
+                          "failed": failed})
+        led._append("decisions", brain_rec)
     lines = []
     if failed:
         lines.append("⚠️ Failed: " + html.escape("; ".join(failed)) + " (will retry next run)")
