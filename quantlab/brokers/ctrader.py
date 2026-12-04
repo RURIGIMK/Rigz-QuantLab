@@ -21,12 +21,13 @@ PT = {  # payload types
     "HEARTBEAT": 51,
     "APP_AUTH_REQ": 2100, "APP_AUTH_RES": 2101,
     "ACCOUNT_AUTH_REQ": 2102, "ACCOUNT_AUTH_RES": 2103,
-    "NEW_ORDER_REQ": 2106, "CLOSE_POSITION_REQ": 2111,
+    "NEW_ORDER_REQ": 2106, "AMEND_POSITION_SLTP_REQ": 2110, "CLOSE_POSITION_REQ": 2111,
     "SYMBOLS_LIST_REQ": 2114, "SYMBOLS_LIST_RES": 2115,
     "SYMBOL_BY_ID_REQ": 2116, "SYMBOL_BY_ID_RES": 2117,
     "TRADER_REQ": 2121, "TRADER_RES": 2122,
     "RECONCILE_REQ": 2124, "RECONCILE_RES": 2125,
     "EXECUTION_EVENT": 2126, "ORDER_ERROR_EVENT": 2132, "ERROR_RES": 2142,
+    "DEAL_LIST_REQ": 2133, "DEAL_LIST_RES": 2134,
     "ACCOUNTS_BY_TOKEN_REQ": 2149, "ACCOUNTS_BY_TOKEN_RES": 2150,
 }
 BUY, SELL, MARKET = 1, 2, 1
@@ -56,6 +57,8 @@ class Position:
     volume: int          # 0.01 units
     price: float
     open_ts: int = 0     # ms since epoch
+    stop_loss: float | None = None     # broker-side protective prices (absolute), if set
+    take_profit: float | None = None
 
 
 class CTraderClient:
@@ -150,10 +153,18 @@ class CTraderClient:
         res = self.request(PT["RECONCILE_REQ"], {"ctidTraderAccountId": self.account_id}, PT["RECONCILE_RES"])
         return [Position(p["positionId"], p["tradeData"]["symbolId"], p["tradeData"]["tradeSide"],
                          p["tradeData"]["volume"], p.get("price", 0.0),
-                         int(p["tradeData"].get("openTimestamp", 0))) for p in res.get("position", [])]
+                         int(p["tradeData"].get("openTimestamp", 0)), p.get("stopLoss"), p.get("takeProfit"))
+                for p in res.get("position", [])]
+
+    def deals(self, from_ms: int, to_ms: int, max_rows: int = 500) -> list[dict]:
+        """Executed deals in [from_ms, to_ms] (the API allows at most one week per request)."""
+        res = self.request(PT["DEAL_LIST_REQ"], {"ctidTraderAccountId": self.account_id,
+                                                 "fromTimestamp": int(from_ms), "toTimestamp": int(to_ms),
+                                                 "maxRows": max_rows}, PT["DEAL_LIST_RES"])
+        return res.get("deal", [])
 
     # ---- trading -------------------------------------------------------
-    def _await_execution(self, msg_id: str) -> dict:
+    def _await_execution(self, msg_id: str, fills_only: bool = True) -> dict:
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             msg = self._recv()
@@ -164,15 +175,30 @@ class CTraderClient:
                 et = body.get("executionType")
                 if et == EXEC_REJECTED:
                     raise CTraderError(f"order rejected: {body.get('errorCode')}")
-                if et in (EXEC_FILLED, EXEC_PARTIAL):
+                if et in (EXEC_FILLED, EXEC_PARTIAL) or not fills_only:
                     return body
         raise CTraderError("timeout waiting for fill")
 
-    def market_order(self, symbol_id: int, side: int, volume: int, label: str) -> dict:
-        msg_id = self._send(PT["NEW_ORDER_REQ"], {
-            "ctidTraderAccountId": self.account_id, "symbolId": symbol_id, "orderType": MARKET,
-            "tradeSide": side, "volume": volume, "label": label[:100]})
-        return self._await_execution(msg_id)
+    def market_order(self, symbol_id: int, side: int, volume: int, label: str,
+                     rel_stop: int | None = None, rel_take: int | None = None) -> dict:
+        """Market order. rel_stop / rel_take: protective distances from the fill price, in
+        1/100000 of a price unit (the API only accepts *relative* SL/TP on market orders)."""
+        body = {"ctidTraderAccountId": self.account_id, "symbolId": symbol_id, "orderType": MARKET,
+                "tradeSide": side, "volume": volume, "label": label[:100]}
+        if rel_stop:
+            body["relativeStopLoss"] = int(rel_stop)
+        if rel_take:
+            body["relativeTakeProfit"] = int(rel_take)
+        return self._await_execution(self._send(PT["NEW_ORDER_REQ"], body))
+
+    def amend_sltp(self, position_id: int, stop_loss: float | None, take_profit: float | None) -> dict:
+        """Attach or move a position's broker-side stop-loss / take-profit (absolute prices)."""
+        body = {"ctidTraderAccountId": self.account_id, "positionId": position_id}
+        if stop_loss is not None:
+            body["stopLoss"] = stop_loss
+        if take_profit is not None:
+            body["takeProfit"] = take_profit
+        return self._await_execution(self._send(PT["AMEND_POSITION_SLTP_REQ"], body), fills_only=False)
 
     def close_position(self, position_id: int, volume: int) -> dict:
         msg_id = self._send(PT["CLOSE_POSITION_REQ"], {"ctidTraderAccountId": self.account_id,

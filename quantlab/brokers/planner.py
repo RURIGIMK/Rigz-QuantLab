@@ -115,3 +115,26 @@ def unrealized_usd(symbol: str, pos: Position, usd_px: dict[str, float]) -> floa
             return pnl_quote * usd_px[quote + "USD"]
         return 0.0
     return pnl_quote
+
+
+def quote_usd(symbol: str, usd_px: dict[str, float]) -> float:
+    """USD value of one unit of a pair's QUOTE currency (EURUSD -> 1, USDJPY -> 1/USDJPY)."""
+    quote = symbol[3:]
+    if quote == "USD":
+        return 1.0
+    if quote + "USD" in usd_px:
+        return usd_px[quote + "USD"]
+    return 1.0 / usd_px["USD" + quote]
+
+
+def protective_distance(symbol: str, units: float, usd: float, usd_px: dict[str, float], digits: int) -> float:
+    """Price distance at which a position of `units` gains/loses `usd` (rounded to the symbol's digits,
+    never zero)."""
+    dist = usd / (units * quote_usd(symbol, usd_px))
+    step = 10 ** -digits
+    return max(round(round(dist / step) * step, digits), step)
+
+
+def relative_points(distance: float) -> int:
+    """The API's relative SL/TP unit: 1/100000 of a price unit."""
+    return int(round(distance * 100_000))

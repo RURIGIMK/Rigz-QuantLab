@@ -21,7 +21,7 @@ def _money(deal: dict, field: str, fx_to_usd: float, digits_key: str = "moneyDig
 
 def trade_opened(account: str, symbol: str, side: str, units: float, price: float, notional_usd: float,
                  nav_usd: float, rate: float, why: dict | None, target_mult: float | None,
-                 stop_frac: float | None, start_nav: float) -> str:
+                 stop_frac: float | None, start_nav: float, rules: str = "") -> str:
     lev = notional_usd / nav_usd if nav_usd else 0
     pip_value_usd = notional_usd * 0.0001          # P&L per 0.01% move
     arrow = "🔴 SHORT" if side == "SELL" else "🟢 LONG"
@@ -35,8 +35,10 @@ def trade_opened(account: str, symbol: str, side: str, units: float, price: floa
                       f"{why['agreement']} across horizons ({hz}); 3-month risk-adjusted move "
                       f"{why['risk_adj_3m']:+.1f}σ.",
                   "Runners-up: " + ", ".join(f"{s} ({a})" for s, a in why["runners_up"])]
+    if rules:
+        lines += ["", f"📏 {rules} (held at the broker)"]
     if target_mult or stop_frac:
-        lines += ["", "Stops: " + " · ".join(
+        lines += ["" if not rules else "", "Account limits: " + " · ".join(
             x for x in (f"🎯 target {ksh(start_nav * target_mult, rate)}" if target_mult else "",
                         f"💀 stop-out {ksh(start_nav * stop_frac, rate)}" if stop_frac else "") if x)]
     return "\n".join(lines)

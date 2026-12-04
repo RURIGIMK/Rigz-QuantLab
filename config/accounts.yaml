@@ -34,7 +34,10 @@ accounts:
     max_gross: 60                  # leverage caps sized for the min lot; nothing larger is ever opened
     max_pos: 60
     kill_drawdown: null            # no drawdown kill: bold play only stops at target or stop-out
-    take_profit_multiple: 2.0      # at KSh 10,000: close, bank the profit, start a new round
+    take_profit_multiple: null     # replaced by per-trade banking below (pot resets to KSh 5,000 each bank)
+    bank_every_ksh: 1000           # take-profit: a trade up KSh 1,000 closes, profit goes to the vault, trade reopens
+    stop_loss_ksh: 500             # stop-loss: a trade down KSh 500 closes (held at the broker as a real stop order)
+    stop_cooldown_days: 21         # after a stop, skip that pair for 21 trading days: next-best pair trades instead
     profit_vault: true             # realised profit above KSh 5,000 is set aside, never traded
     stop_out_fraction: 0.15        # halt where a real 1:100 KSh 5,000 account would be margin-closed
     ksh_per_usd: 129.0             # for reporting in shillings

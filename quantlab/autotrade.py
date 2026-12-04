@@ -65,14 +65,22 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
             raise RuntimeError("refusing to trade: account live/demo flag does not match config env")
         c.authorize(int(match[0]["ctidTraderAccountId"]))
 
-        trader = c.trader()
-        balance = trader["balance_money"]
         fx_rate = usd_px.get("EURUSD", 1.0) if acct.get("currency") == "EUR" else 1.0
-        broker_nav = balance * fx_rate
+        rate = acct.get("ksh_per_usd", 129.0)
         ids = resolve_symbols(list(signal_px.columns), c.symbols(), acct.get("symbol_map", {}))
         specs = c.symbol_specs(ids)
         positions = c.positions()
         id_to_sym = {s.symbol_id: n for n, s in specs.items()}
+        # per-trade rules: record broker-side stop/take-profit closes, then bank / stop / protect
+        changed = record_broker_closes(c, led, name, acct, positions, today, fx_rate, rate, messages,
+                                       dry_run)
+        changed |= protect_positions(c, led, name, acct, positions, specs, id_to_sym, usd_px, fx_rate,
+                                     rate, today, messages, dry_run)
+        if changed:
+            positions = c.positions()
+        trader = c.trader()
+        balance = trader["balance_money"]
+        broker_nav = balance * fx_rate
         unrealized = sum(planner.unrealized_usd(id_to_sym.get(p.symbol_id), p, usd_px) for p in positions
                          if id_to_sym.get(p.symbol_id))
         nav_usd = broker_nav + unrealized
@@ -87,7 +95,6 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
             baseline = float(base["detail"]) if base else balance
             nav_usd = (acct["virtual_capital_usd"] + (balance - baseline) * fx_rate + unrealized
                        - led.vault_total())
-        rate = acct.get("ksh_per_usd", 129.0)
         capital = acct.get("virtual_capital_usd") or nav_usd
         if acct.get("profit_vault") and not dry_run:
             banked = sweep_to_vault(led, today, nav_usd - unrealized, capital)
@@ -130,6 +137,8 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                                         acct.get("stop_out_fraction"), todays)
             vault_line = (f"\n🏦 Vault (banked profit): <b>{reports.ksh(led.vault_total(), rate)}</b>"
                           if acct.get("profit_vault") else "")
+            if trade_rules(acct):
+                vault_line += f"\n📏 Rules: {trade_rules(acct)}"
             messages.append(msg + vault_line + "\n\n" + health_line(led, secret))
 
         # kill switch / profit target: flatten and stop
@@ -152,6 +161,7 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                 ev = c.close_position(a.position_id, a.volume)
                 deal = ev.get("deal", {})
                 led._append("executions", {"date": today, "kind": "close", "symbol": a.symbol,
+                                           "position_id": a.position_id,
                                            "side": SIDE[a.side], "volume": a.volume, "reason": "target reached",
                                            "price": deal.get("executionPrice"), "deal_id": deal.get("dealId"),
                                            "pnl_usd": round(reports.realised_usd(deal, fx_rate), 4),
@@ -183,6 +193,7 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                 ev = c.close_position(a.position_id, a.volume)
                 deal = ev.get("deal", {})
                 led._append("executions", {"date": today, "kind": "close", "symbol": a.symbol,
+                                           "position_id": a.position_id,
                                            "side": SIDE[a.side], "volume": a.volume, "reason": why_halt,
                                            "price": deal.get("executionPrice"), "deal_id": deal.get("dealId"),
                                            "pnl_usd": round(reports.realised_usd(deal, fx_rate), 4),
@@ -201,10 +212,15 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
 
         decision = (signal_px.index[-1] if acct.get("rebalance") == "daily"
                     else latest_decision_date(signal_px.index))
-        if monitor or decision is None or led.rebalanced_for(decision.date().isoformat()):
+        daily = acct.get("rebalance") == "daily"   # re-checked every run: reopens after a bank/stop
+        if monitor or decision is None or (not daily and led.rebalanced_for(decision.date().isoformat())):
             return   # monitor mode (night run): NAV + kill switch only; trading happens in market hours
+        banned = cooling_down(led, today)
+        pickable = signal_px.drop(columns=[b for b in banned if b in signal_px.columns])
+        if banned:
+            print(f"[autotrade] {name}: cooling down after a stop-loss: {banned}")
         strat = (getattr(strategies, acct["strategy"])() if acct.get("strategy") else build_strategy(cfg))
-        target = strat(signal_px.loc[:decision])
+        target = strat(pickable.loc[:decision])
         cash_sym = cfg["strategy"]["cash_symbol"]
         trade_target = {k: v for k, v in target.items() if k != cash_sym}   # cash proxy = stay flat
         if acct.get("sizing") == "min_lot":
@@ -226,16 +242,18 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                             "doesn't offer. Not trading; fix the account universe or symbol_map.")
             return
         lbs = {"fx_bold": (21, 63, 126, 252), "fx_bold_slow": (252,)}.get(acct.get("strategy", ""))
-        why = strategies.fx_bold_explain(signal_px.loc[:decision], lookbacks=lbs) if lbs else None
+        why = strategies.fx_bold_explain(pickable.loc[:decision], lookbacks=lbs) if lbs else None
         opened = {p.position_id: p.open_ts for p in positions}
         new_pick = (f"signal moved to {why['direction']} {why['symbol']}" if why else "rebalance")
         trade_msgs = []
         done, failed = [], []
         for a in actions:
             try:
+                rel = (sltp_points(acct, a.symbol, a.volume / 100, usd_px, specs[a.symbol].digits, rate)
+                       if a.kind == "open" else (None, None))
                 ev = (c.close_position(a.position_id, a.volume) if a.kind == "close"
                       else c.market_order(specs[a.symbol].symbol_id, a.side, a.volume,
-                                          f"rigz {decision.date()}"))
+                                          f"rigz {decision.date()}", *rel))
                 deal = ev.get("deal", {})
                 led._append("executions", {
                     "date": today, "decision_date": decision.date().isoformat(), "kind": a.kind,
@@ -253,7 +271,8 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
                         name, a.symbol, SIDE[a.side], units, px_exec,
                         units * planner.base_usd_price(a.symbol, usd_px), nav_usd, rate,
                         why if why and why["symbol"] == a.symbol else None,
-                        acct.get("take_profit_multiple"), acct.get("stop_out_fraction"), start_nav))
+                        acct.get("take_profit_multiple"), acct.get("stop_out_fraction"), start_nav,
+                        rules=trade_rules(acct)))
                 else:
                     trade_msgs.append(reports.trade_closed(name, a.symbol, SIDE[a.side], a.volume / 100,
                                                            px_exec, deal, fx_rate, rate,
@@ -267,10 +286,160 @@ def run_account(name: str, acct: dict, cfg: dict, messages: list[str], dry_run: 
     lines = []
     if failed:
         lines.append("⚠️ Failed: " + html.escape("; ".join(failed)) + " (will retry next run)")
-    else:
+    elif not led.rebalanced_for(decision.date().isoformat()):
         led.add_event(today, "rebalance", decision.date().isoformat())   # only mark done when complete
     if lines:
         messages.append("\n".join(lines))
+
+
+def trade_rules(acct: dict) -> str:
+    parts = []
+    if acct.get("bank_every_ksh"):
+        parts.append(f"bank at +KSh {acct['bank_every_ksh']:,.0f} per trade")
+    if acct.get("stop_loss_ksh"):
+        parts.append(f"stop-loss at −KSh {acct['stop_loss_ksh']:,.0f} per trade")
+    return " · ".join(parts)
+
+
+def sltp_points(acct: dict, symbol: str, units: float, usd_px: dict, digits: int,
+                rate: float) -> tuple[int | None, int | None]:
+    """Relative (1/100000-price-unit) stop-loss and take-profit for a new position."""
+    sl = tp = None
+    if acct.get("stop_loss_ksh"):
+        sl = planner.relative_points(planner.protective_distance(
+            symbol, units, acct["stop_loss_ksh"] / rate, usd_px, digits))
+    if acct.get("bank_every_ksh"):
+        tp = planner.relative_points(planner.protective_distance(
+            symbol, units, acct["bank_every_ksh"] / rate, usd_px, digits))
+    return sl, tp
+
+
+def cooling_down(led: Ledger, today: str) -> list[str]:
+    """Pairs skipped after a stop-loss (so the next-best trade is taken instead of re-entering)."""
+    import json as _json
+    out = set()
+    for e in led.events():
+        if e["kind"] == "cooldown":
+            d = _json.loads(e["detail"])
+            if d["until"] > today:
+                out.add(d["symbol"])
+    return sorted(out)
+
+
+def _start_cooldown(led: Ledger, acct: dict, symbol: str, today: str) -> None:
+    import json as _json
+    days = acct.get("stop_cooldown_days", 21)                         # trading days
+    until = (pd.Timestamp(today) + pd.offsets.BDay(days)).date().isoformat()
+    led.add_event(today, "cooldown", _json.dumps({"symbol": symbol, "until": until}))
+
+
+def _close_record(led, today, symbol, side, volume, position_id, deal, fx_rate, reason) -> float:
+    pnl = round(reports.realised_usd(deal, fx_rate), 4)
+    led._append("executions", {"date": today, "kind": "close", "symbol": symbol, "side": side,
+                               "volume": volume, "position_id": position_id, "reason": reason,
+                               "price": deal.get("executionPrice"), "deal_id": deal.get("dealId"),
+                               "pnl_usd": pnl,
+                               "entry": deal.get("closePositionDetail", {}).get("entryPrice")})
+    return pnl
+
+
+def protect_positions(c, led: Ledger, name: str, acct: dict, positions, specs, id_to_sym, usd_px,
+                      fx_rate: float, rate: float, today: str, messages: list[str], dry_run: bool) -> bool:
+    """Per-trade rules, checked every run on top of the broker-side orders:
+      * profit >= bank_every_ksh  -> close (the sweep banks it; the same trade reopens)
+      * loss  >= stop_loss_ksh    -> close, skip that pair for a while, next-best trade opens
+      * otherwise make sure the broker holds a stop-loss / take-profit for the position.
+    Returns True if anything was closed."""
+    bank_ksh, stop_ksh = acct.get("bank_every_ksh"), acct.get("stop_loss_ksh")
+    if not (bank_ksh or stop_ksh):
+        return False
+    closed = False
+    for p in positions:
+        sym = id_to_sym.get(p.symbol_id)
+        if not sym:
+            continue
+        u_usd = planner.unrealized_usd(sym, p, usd_px)
+        side = SIDE[p.side]
+        reason = None
+        if bank_ksh and u_usd * rate >= bank_ksh:
+            reason = f"profit reached {reports.signed_ksh(u_usd, rate)}: banking it"
+        elif stop_ksh and u_usd * rate <= -stop_ksh:
+            reason = f"stop-loss: loss reached {reports.signed_ksh(u_usd, rate)}"
+        if reason:
+            if dry_run:
+                print(f"[autotrade] {name}: would close {side} {sym} ({reason})")
+                continue
+            ev = c.close_position(p.position_id, p.volume)
+            deal = ev.get("deal", {})
+            _close_record(led, today, sym, side, p.volume, p.position_id, deal, fx_rate, reason)
+            if reason.startswith("stop-loss"):
+                _start_cooldown(led, acct, sym, today)
+                reason += f"; skipping {sym} for {acct.get('stop_cooldown_days', 21)} trading days, next-best trade opens instead"
+            messages.append(reports.trade_closed(name, sym, side, p.volume / 100, deal.get("executionPrice"),
+                                                 deal, fx_rate, rate, p.open_ts, reason))
+            closed = True
+            continue
+        if p.stop_loss is None or p.take_profit is None:
+            digits = specs[sym].digits
+            units = p.volume / 100
+            sgn = 1 if p.side == BUY else -1
+            sl = (round(p.price - sgn * planner.protective_distance(sym, units, stop_ksh / rate, usd_px, digits),
+                        digits) if stop_ksh else None)
+            tp = (round(p.price + sgn * planner.protective_distance(sym, units, bank_ksh / rate, usd_px, digits),
+                        digits) if bank_ksh else None)
+            if dry_run:
+                print(f"[autotrade] {name}: would attach stop-loss {sl} / take-profit {tp} to {side} {sym}")
+                continue
+            try:
+                c.amend_sltp(p.position_id, sl, tp)
+                led.add_event(today, "sltp_set", f"{sym} position {p.position_id}: SL {sl} TP {tp}")
+                messages.append(f"🛡 <b>{name}</b>: {side} {sym} now protected at the broker: stop-loss "
+                                f"<b>{sl}</b> (−KSh {stop_ksh:,.0f}) · take-profit <b>{tp}</b> "
+                                f"(+KSh {bank_ksh:,.0f}).")
+            except Exception as e:  # noqa: BLE001 - the per-run checks above still apply
+                led.add_event(today, "sltp_error", f"{sym}: {e}")
+                messages.append(f"⚠️ <b>{name}</b>: couldn't attach stop-loss/take-profit to {sym} "
+                                f"({html.escape(str(e))}). The 2-hourly checks still apply.")
+    return closed
+
+
+def record_broker_closes(c, led: Ledger, name: str, acct: dict, positions, today: str, fx_rate: float, rate: float,
+                         messages: list[str], dry_run: bool) -> bool:
+    """Positions we opened that the broker closed on its own (stop-loss / take-profit hit between
+    runs): record the result, report it, and start a cooldown after a stop. Returns True if any."""
+    ex = led._read("executions")
+    opened = {e["position_id"]: e for e in ex if e.get("kind") == "open" and e.get("position_id")}
+    done = {e["position_id"] for e in ex if e.get("kind") == "close" and e.get("position_id")}
+    live = {p.position_id for p in positions}
+    missing = [pid for pid in opened if pid not in done and pid not in live]
+    if not missing:
+        return False
+    now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    deals = c.deals(now_ms - 6 * 86_400_000, now_ms)
+    for pid in missing:
+        o = opened[pid]
+        closing = [d for d in deals if d.get("positionId") == pid and d.get("closePositionDetail")]
+        if dry_run:
+            print(f"[autotrade] {name}: position {pid} ({o['symbol']}) was closed by the broker")
+            continue
+        if not closing:
+            led._append("executions", {"date": today, "kind": "close", "symbol": o["symbol"],
+                                       "side": o.get("side"), "volume": o.get("volume"), "position_id": pid,
+                                       "reason": "closed outside the system (no deal found)"})
+            messages.append(f"ℹ️ <b>{name}</b>: {o['symbol']} position {pid} was closed outside the system.")
+            continue
+        deal = closing[-1]
+        pnl = reports.realised_usd(deal, fx_rate)
+        reason = ("take-profit hit at the broker: profit banked" if pnl >= 0
+                  else "stop-loss hit at the broker")
+        _close_record(led, today, o["symbol"], o.get("side"), o.get("volume"), pid, deal, fx_rate, reason)
+        if pnl < 0:
+            _start_cooldown(led, acct, o["symbol"], today)
+            reason += f"; skipping {o['symbol']} for a while, next-best trade opens instead"
+        messages.append(reports.trade_closed(name, o["symbol"], o.get("side", "BUY"),
+                                             (o.get("volume") or 0) / 100, deal.get("executionPrice"), deal,
+                                             fx_rate, rate, None, reason))
+    return True
 
 
 def sweep_to_vault(led: Ledger, today: str, realised_trading_usd: float, capital_usd: float) -> float:
