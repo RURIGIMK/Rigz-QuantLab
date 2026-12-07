@@ -12,3 +12,4 @@
 {"date": "2026-12-04", "detail": "EURUSD position 272669991: SL 1.08685 TP 1.07525", "kind": "sltp_set"}
 {"date": "2026-12-07", "detail": "2026-12-07", "kind": "rebalance"}
 {"date": "2026-12-07", "detail": "{\"symbol\": \"EURUSD\", \"until\": \"2027-01-05\"}", "kind": "cooldown"}
+{"date": "2026-12-04", "detail": "stop-out: NAV 34.86", "kind": "halt"}
